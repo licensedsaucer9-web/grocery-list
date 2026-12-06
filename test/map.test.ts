@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildList, latestWeek, listHash, mapSections } from '../sync/map.ts';
+import { buildList, latestWeek, listHash, mapSections, propNumber, propText } from '../sync/map.ts';
 import { byName, fixtureInput } from './helpers.ts';
 
 const ITEM_KEYS = ['chain', 'discount', 'id', 'member', 'name', 'note', 'pack', 'price', 'unit', 'unit_price'];
@@ -122,5 +122,61 @@ describe('list_hash', () => {
     const before = listHash(week_start, sections);
     sections[0].items[0].price = 1;
     expect(listHash(week_start, sections)).not.toBe(before);
+  });
+});
+
+describe('property readers', () => {
+  const page = (properties: Record<string, unknown>) => ({ id: 'p', properties }) as unknown as import('../sync/map.ts').NotionPage;
+
+  it('reads select and status names, trimmed, and empty ones as null', () => {
+    expect(propText(page({ A: { type: 'select', select: { name: '  Rema  ' } } }), 'A')).toBe('Rema');
+    expect(propText(page({ A: { type: 'select', select: { name: '   ' } } }), 'A')).toBeNull();
+    expect(propText(page({ A: { type: 'select', select: null } }), 'A')).toBeNull();
+    expect(propText(page({ A: { type: 'status', status: { name: ' Active ' } } }), 'A')).toBe('Active');
+    expect(propText(page({ A: { type: 'status', status: { name: '' } } }), 'A')).toBeNull();
+  });
+
+  it('reads numbers as text only when they are numbers', () => {
+    expect(propText(page({ A: { type: 'number', number: 24.9 } }), 'A')).toBe('24.9');
+    expect(propText(page({ A: { type: 'number', number: 0 } }), 'A')).toBe('0');
+    expect(propText(page({ A: { type: 'number', number: null } }), 'A')).toBeNull();
+  });
+
+  it('reads string and number formulas, and nothing else', () => {
+    const formula = (f: unknown) => page({ A: { type: 'formula', formula: f } });
+    expect(propText(formula({ type: 'string', string: ' kr/l ' }), 'A')).toBe('kr/l');
+    expect(propText(formula({ type: 'string', string: '  ' }), 'A')).toBeNull();
+    expect(propText(formula({ type: 'number', number: 3 }), 'A')).toBe('3');
+    expect(propText(formula({ type: 'number', number: null }), 'A')).toBeNull();
+    expect(propText(formula({ type: 'boolean', boolean: true }), 'A')).toBeNull();
+    expect(propNumber(formula({ type: 'number', number: 7 }), 'A')).toBe(7);
+    expect(propNumber(formula({ type: 'string', string: '7' }), 'A')).toBeNull();
+  });
+
+  it('missing and unknown property types read as empty', () => {
+    expect(propText(page({}), 'A')).toBeNull();
+    expect(propText(page({ A: { type: 'files', files: [] } }), 'A')).toBeNull();
+    expect(propNumber(page({ A: { type: 'select', select: null } }), 'A')).toBeNull();
+  });
+});
+
+describe('discount formatting', () => {
+  const withDiscount = (prop: unknown) => {
+    const input = fixtureInput();
+    byName(input.hits, 'Tine Lettmelk 1,5 l').properties.Discount = prop as never;
+    return find('Tine Lettmelk 1,5 l', input)!.discount;
+  };
+
+  it('treats up to and including 1 as a fraction and anything larger as percent', () => {
+    expect(withDiscount({ type: 'number', number: 0.2 })).toBe('-20%');
+    expect(withDiscount({ type: 'number', number: 1 })).toBe('-100%');   // the boundary: a fraction, not "1%"
+    expect(withDiscount({ type: 'number', number: 20 })).toBe('-20%');
+    expect(withDiscount({ type: 'number', number: -0.3 })).toBe('-30%');  // sign is ignored
+  });
+
+  it('shows nothing for zero or an empty number, and passes free text through', () => {
+    expect(withDiscount({ type: 'number', number: 0 })).toBeNull();
+    expect(withDiscount({ type: 'number', number: null })).toBeNull();
+    expect(withDiscount({ type: 'rich_text', rich_text: [{ plain_text: '3 for 2', type: 'text' }] })).toBe('3 for 2');
   });
 });

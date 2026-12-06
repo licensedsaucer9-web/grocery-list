@@ -102,6 +102,9 @@ describe('formatting', () => {
   it('formats week and prices', () => {
     expect(formatWeek('2026-10-26')).toBe('26 Oct');
     expect(formatWeek(null)).toBeNull();
+    expect(formatWeek('')).toBeNull();
+    expect(formatWeek('soon')).toBeNull();      // not a date: no "Invalid Date" in the header
+    expect(formatWeek('2026-10-26T00:00')).toBeNull();
     expect(formatPrice(24.9)?.replace(/\s/g, ' ')).toBe('24,90 kr');
     expect(formatPrice(null)).toBeNull();
     expect(formatUnitPrice(16.6, 'kr/l')).toBe('16,60 kr/l');

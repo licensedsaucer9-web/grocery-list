@@ -52,3 +52,69 @@ describe('notion client', () => {
     await expect(fetchAll(configFromEnv({ NOTION_TOKEN: 'ntn_secret' })!, fakeFetch)).rejects.not.toThrow(/ntn_secret/);
   });
 });
+
+describe('paging', () => {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  const week = (id: string, start: string | null) => ({
+    id, properties: { 'Week start': { type: 'date', date: start ? { start } : null } },
+  });
+
+  function run(hitPages: Record<string, unknown>) {
+    const queried: (string | undefined)[] = [];
+    const fakeFetch = (async (url: string, init: RequestInit) => {
+      const db = url.match(/\/databases\/(\w+)$/);
+      if (db) return json({ data_sources: [{ id: `ds-${db[1]}` }] });
+      const body = JSON.parse(String(init.body));
+      if (url.includes(`ds-${DEFAULT_DBS.hits}`)) {
+        queried.push(body.start_cursor);
+        return json(hitPages[body.start_cursor ?? 'first']);
+      }
+      return json({ results: [], has_more: false, next_cursor: null });
+    }) as unknown as typeof fetch;
+    return { fetch: fakeFetch, queried };
+  }
+
+  it('follows every cursor to the end', async () => {
+    const { fetch, queried } = run({
+      first: { results: [week('a', '2026-10-26')], has_more: true, next_cursor: 'c1' },
+      c1: { results: [week('b', '2026-10-26')], has_more: true, next_cursor: 'c2' },
+      c2: { results: [week('c', '2026-10-26')], has_more: false, next_cursor: null },
+    });
+    const input = await fetchAll(configFromEnv({ NOTION_TOKEN: 'ntn_x' })!, fetch);
+    expect(input.hits.map((p) => p.id)).toEqual(['a', 'b', 'c']);
+    expect(queried).toEqual([undefined, 'c1', 'c2']);
+  });
+
+  it('stops asking once a page has reached an older week than the newest', async () => {
+    const { fetch, queried } = run({
+      first: { results: [week('a', '2026-10-26'), week('b', '2026-10-19')], has_more: true, next_cursor: 'c1' },
+    });  // asking for c1 would throw: undefined body
+    const input = await fetchAll(configFromEnv({ NOTION_TOKEN: 'ntn_x' })!, fetch);
+    expect(input.hits.map((p) => p.id)).toEqual(['a', 'b']);
+    expect(queried).toEqual([undefined]);
+  });
+
+  it('keeps paging while every row is still the newest week or has no week', async () => {
+    const { fetch, queried } = run({
+      first: { results: [week('a', '2026-10-26'), week('b', null)], has_more: true, next_cursor: 'c1' },
+      c1: { results: [week('c', '2026-10-26')], has_more: false, next_cursor: null },
+    });
+    const input = await fetchAll(configFromEnv({ NOTION_TOKEN: 'ntn_x' })!, fetch);
+    expect(input.hits).toHaveLength(3);
+    expect(queried).toEqual([undefined, 'c1']);
+  });
+
+  it('does not loop when Notion says there is more but gives no cursor', async () => {
+    const { fetch, queried } = run({ first: { results: [week('a', '2026-10-26')], has_more: true, next_cursor: null } });
+    const input = await fetchAll(configFromEnv({ NOTION_TOKEN: 'ntn_x' })!, fetch);
+    expect(input.hits).toHaveLength(1);
+    expect(queried).toHaveLength(1);
+  });
+
+  it('stops when has_more is false even if a stale cursor is present', async () => {
+    const { fetch, queried } = run({ first: { results: [week('a', '2026-10-26')], has_more: false, next_cursor: 'stale' } });
+    const input = await fetchAll(configFromEnv({ NOTION_TOKEN: 'ntn_x' })!, fetch);
+    expect(input.hits).toHaveLength(1);
+    expect(queried).toHaveLength(1);
+  });
+});
