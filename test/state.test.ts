@@ -4,6 +4,7 @@ import {
   formatPrice,
   formatUnitPrice,
   formatWeek,
+  LAST_LIST_KEY,
   loadChecked,
   loadLastList,
   orderItems,
@@ -125,10 +126,13 @@ describe('parseList', () => {
     expect(() => parseList({ ...list(), sections: [{ id: 'x' }] })).toThrow(/section/);
   });
 
-  it('keeps the cached copy when a newer version is rejected', () => {
+  it('loads a saved list, but not one with an unknown version or corrupt JSON', () => {
     const s = new MemoryStorage();
     saveLastList(s, list('cached'));
-    expect(() => parseList({ ...list('next'), version: 2 })).toThrow();
     expect(loadLastList(s)?.list_hash).toBe('cached');
+    s.setItem(LAST_LIST_KEY, JSON.stringify({ ...list(), version: 2 }));
+    expect(loadLastList(s)).toBeNull();
+    s.setItem(LAST_LIST_KEY, '{nope');
+    expect(loadLastList(s)).toBeNull();
   });
 });
