@@ -124,9 +124,10 @@ Put these in `~/.config/grocery-list/env` (mode 600):
 ### Timer
 
 Runs daily at 08:30 Europe/Oslo (plus up to 60 s random delay) with
-`Persistent=true`, so a missed run happens after the machine wakes. Each run: `git pull --ff-only`, sync,
-commit `chore: sync list (week <date>)` only if `list.json` changed, push.
-A failed push or sync makes the unit fail.
+`Persistent=true`, so a missed run happens after the machine wakes. Each run: `git pull --ff-only` (rebase if a
+previous commit was never pushed), sync, commit `chore: sync list (week <date>)`
+only if `list.json` changed, push anything unpushed.
+A failed push or sync makes the unit fail; the next run retries the push.
 
 Troubleshooting:
 
@@ -139,7 +140,7 @@ journalctl --user -u grocery-list-sync -n 50
 - `NOTION_TOKEN missing`: the env file is missing or empty (step 3).
 - `404`/`object_not_found` from Notion: the database is not shared with the
   integration (step 2).
-- `git pull --ff-only` fails: someone changed `list.json` on `main` in a way
+- `git pull` fails: someone changed `list.json` on `main` in a way
   that conflicts; reset the clone with
   `git -C ~/.local/grocery-list/repo fetch && git -C ~/.local/grocery-list/repo reset --hard origin/main`.
 
