@@ -13,7 +13,9 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(PRECACHE.map((p) => new URL(p, scope).href)))
+      // 'reload' skips the HTTP cache: a stale index.html there would point at
+      // asset hashes that the new deploy no longer serves.
+      .then((cache) => cache.addAll(PRECACHE.map((p) => new Request(new URL(p, scope), { cache: 'reload' }))))
       .then(() => self.skipWaiting()),
   );
 });
@@ -40,7 +42,9 @@ async function listFirstNetwork(request) {
   const cache = await caches.open(DATA_CACHE);
   let res;
   try {
-    res = await fetch(request);
+    // Always revalidate. A list still fresh in the HTTP cache can be older than
+    // one a refresh fetched, and showing it again would reset the ticks.
+    res = await fetch(request, request.cache === 'no-store' ? undefined : { cache: 'no-cache' });
   } catch (err) {
     const fallback = await savedList(cache);
     if (!fallback) throw err;

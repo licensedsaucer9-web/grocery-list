@@ -9,13 +9,26 @@ const source = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8')
 type FetchHandler = (event: { request: Request; respondWith(p: Promise<Response>): void }) => void;
 
 // Load sw.js in a sandbox with in-memory Cache Storage and a stub fetch.
-function loadWorker(fetchImpl: (req: Request) => Promise<Response>) {
+function loadWorker(fetchImpl: (req: Request) => Promise<Response>, precache: string[] = []) {
   const stores = new Map<string, Map<string, Response>>();
+  // URL -> body the browser HTTP cache would still serve without revalidating.
+  const httpCache = new Map<string, string>();
+  const viaHttpCache = async (req: Request, cacheMode: string = req.cache) => {
+    const fresh = cacheMode === 'no-store' || cacheMode === 'reload' || cacheMode === 'no-cache';
+    const held = httpCache.get(req.url);
+    return !fresh && held !== undefined ? new Response(held) : fetchImpl(req);
+  };
   const caches = {
     async open(name: string) {
       if (!stores.has(name)) stores.set(name, new Map());
       const store = stores.get(name)!;
       return {
+        async addAll(requests: (string | Request)[]) {
+          for (const r of requests) {
+            const req = typeof r === 'string' ? new Request(r) : r;
+            store.set(req.url, await viaHttpCache(req));
+          }
+        },
         async put(key: string | { url: string }, res: Response) {
           store.set(typeof key === 'string' ? key : key.url, res);
         },
@@ -35,10 +48,12 @@ function loadWorker(fetchImpl: (req: Request) => Promise<Response>) {
   const self = {
     registration: { scope: SCOPE },
     clients: { claim: async () => {} },
+    skipWaiting: async () => {},
     addEventListener: (type: string, fn: FetchHandler) => listeners.set(type, fn),
   };
-  const context = createContext({ self, caches, fetch: fetchImpl, URL, Headers, Response, Request });
-  runInContext(source, context);
+  const fetch = (req: Request, init?: RequestInit) => viaHttpCache(req, init?.cache);
+  const context = createContext({ self, caches, fetch, URL, Headers, Response, Request });
+  runInContext(source.replace('const PRECACHE = [];', `const PRECACHE = ${JSON.stringify(precache)};`), context);
 
   async function get(url: string): Promise<Response> {
     let result: Promise<Response> | undefined;
@@ -52,12 +67,17 @@ function loadWorker(fetchImpl: (req: Request) => Promise<Response>) {
     listeners.get('fetch')!({ request: request as unknown as Request, respondWith: (p) => (result = p) });
     return result;
   }
+  async function install() {
+    let done: Promise<unknown> = Promise.resolve();
+    (listeners.get('install') as unknown as (e: { waitUntil(p: Promise<unknown>): void }) => void)({ waitUntil: (p) => (done = p) });
+    await done;
+  }
   async function activate() {
     let done: Promise<unknown> = Promise.resolve();
     (listeners.get('activate') as unknown as (e: { waitUntil(p: Promise<unknown>): void }) => void)({ waitUntil: (p) => (done = p) });
     await done;
   }
-  return { get, caches, stores, handle, activate };
+  return { get, httpCache, caches, stores, handle, install, activate };
 }
 
 const listBody = JSON.stringify({ week: '2026-W44' });
@@ -100,6 +120,12 @@ describe('sw.js list.json', () => {
     expect(await cached!.text()).toBe(listBody);
   });
 
+  it('does not let a stale HTTP-cached copy replace a newer list', async () => {
+    const sw = loadWorker(async () => new Response('new list'));
+    sw.httpCache.set(LIST_URL, 'old list'); // still within max-age
+    expect(await (await sw.get(LIST_URL)).text()).toBe('new list');
+  });
+
   it('passes the HTTP error through when nothing is saved', async () => {
     const sw = loadWorker(async () => new Response('Not Found', { status: 404 }));
     const res = await sw.get(LIST_URL);
@@ -133,6 +159,13 @@ describe('sw.js app shell', () => {
     expect((await sw.get(`${SCOPE}missing.js`)).status).toBe(404);
     await sw.get(`${SCOPE}missing.js`);
     expect(fetches).toBe(2);
+  });
+
+  it('precaches the shell from the network, not the HTTP cache', async () => {
+    const sw = loadWorker(async () => new Response('new index'), ['./']);
+    sw.httpCache.set(SCOPE, 'old index'); // still within max-age
+    await sw.install();
+    expect(await sw.stores.get('grocery-list-shell-dev')!.get(SCOPE)!.text()).toBe('new index');
   });
 
   it('answers navigations from the cached index page, whatever the query string', async () => {
