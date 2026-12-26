@@ -78,6 +78,22 @@ describe('run-sync.sh', () => {
     expect(s.published()).toContain('2026-10-26');
   });
 
+  it('recovers when the list was published another way after a failed push', () => {
+    const s = setup();
+    s.rejectPushes();
+    expect(s.run().status).not.toBe(0);
+    s.acceptPushes();
+    const other = join(s.root, 'other');
+    git(s.root, 'clone', '--quiet', s.remote, other);
+    writeFileSync(join(other, 'public/list.json'), '{"week_start":"2026-10-26","by":"workflow"}\n');
+    git(other, 'commit', '--quiet', '-am', 'workflow sync');
+    git(other, 'push', '--quiet');
+
+    const res = s.run();
+    expect(res.status, res.stderr).toBe(0);
+    expect(s.published()).toBe('{"week_start":"2026-10-26"}');
+  });
+
   it('recovers when the remote moved on after a failed push', () => {
     const s = setup();
     s.rejectPushes();

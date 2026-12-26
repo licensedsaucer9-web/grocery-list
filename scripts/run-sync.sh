@@ -9,7 +9,10 @@ cd "$HERE/repo"
 # The rebase fallback replays a commit that an earlier run failed to push.
 git pull --ff-only --quiet || git pull --rebase --quiet || {
   git rebase --abort 2>/dev/null || true
-  exit 1
+  # The list was also published another way since. It is generated, so drop our unpushed copy and
+  # sync again, but only if nothing else is waiting here.
+  [ "$(git diff --name-only '@{u}...HEAD')" = "public/list.json" ] && [ -z "$(git status --porcelain)" ] || exit 1
+  git reset --hard --quiet '@{u}'
 }
 "$NODE_BIN" "$HERE/sync.mjs"
 
